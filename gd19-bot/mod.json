@@ -1,0 +1,9 @@
+{
+    "geode": "4.9.0",
+    "gd": { "win": "1.920" },
+    "id": "user.gd19bot",
+    "name": "1.9 Bot",
+    "version": "1.0.0",
+    "developer": "user",
+    "description": "Record and replay bot for the 1.9 GDPS. F6 record, F7 play, F8 stop."
+}

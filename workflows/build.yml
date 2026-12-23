@@ -1,0 +1,31 @@
+name: Build
+on: [push, workflow_dispatch]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      GEODE_SDK: ${{ github.workspace }}/geode-sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: geode-sdk/cli/.github/actions/setup@main
+        with:
+          version: latest
+      - uses: actions/checkout@v4
+        with:
+          repository: qimiko/geode
+          ref: gdps
+          path: geode-sdk
+      - uses: robinraju/release-downloader@v1
+        with:
+          repository: qimiko/geode
+          tag: nightly
+          fileName: geode-*-win.zip
+          out-file-path: geode-sdk/bin/nightly
+          extract: true
+      - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32 -DGEODE_DONT_INSTALL_MODS=ON
+      - run: cmake --build build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gd19bot
+          path: build/**/*.geode
