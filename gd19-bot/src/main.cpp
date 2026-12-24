@@ -1,12 +1,13 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/CCKeyboardDispatcher.hpp>
+#include <Geode/ui/Popup.hpp>
 #include <fstream>
 #include <unordered_map>
 
 using namespace geode::prelude;
 
-// F6 = record, F7 = play (both start on the next restart), F8 = stop and save
+// F5 = menu, F6 = record, F7 = play (both start on the next restart), F8 = stop and save
 namespace {
     enum class Mode { Off, Record, Play };
     struct Input { int frame; bool down; int button; bool player1; };
@@ -42,6 +43,69 @@ namespace {
         Input i;
         while (in >> i.frame >> i.down >> i.button >> i.player1) macro.push_back(i);
         if (macro.empty()) notify("Bot: no macro for this level");
+    }
+
+    void arm(Mode mode) {
+        armed = mode;
+        notify(mode == Mode::Record ? "Bot: restart the level to record"
+                                    : "Bot: restart the level to play");
+    }
+
+    void stop() {
+        if (active == Mode::Record) save();
+        armed = active = Mode::Off;
+        notify("Bot: stopped");
+    }
+
+    class BotMenu : public Popup<> {
+    protected:
+        bool setup() override {
+            this->setTitle("1.9 Bot");
+            auto mode = active != Mode::Off ? active : armed;
+            auto status = mode == Mode::Record ? "Mode: record"
+                        : mode == Mode::Play ? "Mode: play" : "Mode: off";
+            auto label = CCLabelBMFont::create(status, "bigFont.fnt");
+            label->setScale(.45f);
+            m_mainLayer->addChildAtPosition(label, Anchor::Center, ccp(0, 40));
+
+            addButton("Record", menu_selector(BotMenu::onRecord), 8);
+            addButton("Play", menu_selector(BotMenu::onPlay), -28);
+            addButton("Stop", menu_selector(BotMenu::onStop), -64);
+            return true;
+        }
+
+        void addButton(char const* text, SEL_MenuHandler handler, float y) {
+            auto button = CCMenuItemSpriteExtra::create(ButtonSprite::create(text), this, handler);
+            m_buttonMenu->addChildAtPosition(button, Anchor::Center, ccp(0, y));
+        }
+
+        void onRecord(CCObject*) { arm(Mode::Record); this->onClose(nullptr); }
+        void onPlay(CCObject*) { arm(Mode::Play); this->onClose(nullptr); }
+        void onStop(CCObject*) { stop(); this->onClose(nullptr); }
+
+    public:
+        static BotMenu* create() {
+            auto menu = new BotMenu();
+            if (menu->initAnchored(220.f, 200.f)) {
+                menu->autorelease();
+                return menu;
+            }
+            delete menu;
+            return nullptr;
+        }
+    };
+
+    void openMenu() {
+        auto scene = CCDirector::get()->getRunningScene();
+        if (!scene || scene->getChildByID("bot-menu")) return;
+
+        // Pause first if a level is running
+        auto level = scene->getChildByType<PlayLayer>(0);
+        if (level && !scene->getChildByType<PauseLayer>(0)) level->pauseGame(false);
+
+        auto menu = BotMenu::create();
+        menu->setID("bot-menu");
+        menu->show();
     }
 }
 
@@ -117,19 +181,10 @@ class $modify(BotPlayLayer, PlayLayer) {
 
 class $modify(CCKeyboardDispatcher) {
     bool dispatchKeyboardMSG(enumKeyCodes key, bool down) {
-        if (down && key == KEY_F6) {
-            armed = Mode::Record;
-            notify("Bot: restart the level to record");
-        }
-        if (down && key == KEY_F7) {
-            armed = Mode::Play;
-            notify("Bot: restart the level to play");
-        }
-        if (down && key == KEY_F8) {
-            if (active == Mode::Record) save();
-            armed = active = Mode::Off;
-            notify("Bot: stopped");
-        }
+        if (down && key == KEY_F5) openMenu();
+        if (down && key == KEY_F6) arm(Mode::Record);
+        if (down && key == KEY_F7) arm(Mode::Play);
+        if (down && key == KEY_F8) stop();
         return CCKeyboardDispatcher::dispatchKeyboardMSG(key, down);
     }
 };
