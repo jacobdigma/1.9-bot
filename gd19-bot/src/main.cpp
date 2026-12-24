@@ -10,7 +10,9 @@ using namespace geode::prelude;
 // F5 = menu, F6 = record, F7 = play (both start on the next restart), F8 = stop and save
 namespace {
     enum class Mode { Off, Record, Play };
-    struct Input { int frame; bool down; int button; bool player1; };
+    struct State { float x = 0.f, y = 0.f; double velocity = 0.0; };
+    // button 0 = position sample only, no click
+    struct Input { int frame; bool down; int button; bool player1; State p1, p2; };
 
     Mode armed = Mode::Off;
     Mode active = Mode::Off;
@@ -27,14 +29,17 @@ namespace {
     }
 
     auto macroPath() {
-        return Mod::get()->getSaveDir() / fmt::format("{}.txt", levelID);
+        return Mod::get()->getSaveDir() / fmt::format("{}.v2.txt", levelID);
     }
 
     void save() {
         if (macro.empty()) return;
         std::ofstream out(macroPath());
+        out.precision(17);
         for (auto& i : macro)
-            out << i.frame << ' ' << i.down << ' ' << i.button << ' ' << i.player1 << '\n';
+            out << i.frame << ' ' << i.down << ' ' << i.button << ' ' << i.player1 << ' '
+                << i.p1.x << ' ' << i.p1.y << ' ' << i.p1.velocity << ' '
+                << i.p2.x << ' ' << i.p2.y << ' ' << i.p2.velocity << '\n';
         notify("Bot: macro saved");
     }
 
@@ -42,8 +47,26 @@ namespace {
         macro.clear();
         std::ifstream in(macroPath());
         Input i;
-        while (in >> i.frame >> i.down >> i.button >> i.player1) macro.push_back(i);
+        while (in >> i.frame >> i.down >> i.button >> i.player1
+                  >> i.p1.x >> i.p1.y >> i.p1.velocity
+                  >> i.p2.x >> i.p2.y >> i.p2.velocity) macro.push_back(i);
         if (macro.empty()) notify("Bot: no macro for this level");
+    }
+
+    State readPlayer(PlayerObject* player) {
+        if (!player) return {};
+        return {player->getPositionX(), player->getPositionY(), player->m_yVelocity};
+    }
+
+    void fixPlayer(PlayerObject* player, State const& state) {
+        if (!player) return;
+        player->setPosition({state.x, state.y});
+        player->m_yVelocity = state.velocity;
+    }
+
+    Input makeInput(PlayLayer* level, bool down, int button, bool player1) {
+        return {frame, down, button, player1,
+                readPlayer(level->m_player), readPlayer(level->m_player2)};
     }
 
     void arm(Mode mode) {
@@ -129,7 +152,7 @@ class $modify(BotPlayLayer, PlayLayer) {
             if (checkpoints.count(cp)) {
                 frame = checkpoints[cp];
                 std::erase_if(macro, [](Input const& i) { return i.frame >= frame; });
-                macro.push_back({frame, false, 1, true});
+                macro.push_back(makeInput(this, false, 1, true));
                 return;
             }
         }
@@ -153,8 +176,12 @@ class $modify(BotPlayLayer, PlayLayer) {
         float const step = 1.f / 60.f;
         leftover = std::min(leftover + dt, step * 4);
         while (leftover >= step * .9f && active != Mode::Off) {
-            while (active == Mode::Play && nextInput < macro.size() && macro[nextInput].frame <= frame) {
+            while (active == Mode::Play && !m_isDead && nextInput < macro.size()
+                   && m_player->getPositionX() >= macro[nextInput].p1.x - .01f) {
                 auto i = macro[nextInput++];
+                fixPlayer(m_player, i.p1);
+                if (m_dualMode) fixPlayer(m_player2, i.p2);
+                if (i.button == 0) continue;
                 injecting = true;
                 if (i.down) this->pushButton(i.button, i.player1);
                 else this->releaseButton(i.button, i.player1);
@@ -163,18 +190,20 @@ class $modify(BotPlayLayer, PlayLayer) {
             PlayLayer::update(step);
             frame++;
             leftover -= step;
+            if (active == Mode::Record && !m_isDead && frame % 10 == 0)
+                macro.push_back(makeInput(this, false, 0, true));
         }
     }
 
     void pushButton(int button, bool player1) {
         if (active == Mode::Play && !injecting) return;
-        if (active == Mode::Record) macro.push_back({frame, true, button, player1});
+        if (active == Mode::Record) macro.push_back(makeInput(this, true, button, player1));
         PlayLayer::pushButton(button, player1);
     }
 
     void releaseButton(int button, bool player1) {
         if (active == Mode::Play && !injecting) return;
-        if (active == Mode::Record) macro.push_back({frame, false, button, player1});
+        if (active == Mode::Record) macro.push_back(makeInput(this, false, button, player1));
         PlayLayer::releaseButton(button, player1);
     }
 
