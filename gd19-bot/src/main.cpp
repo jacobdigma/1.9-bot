@@ -2,6 +2,8 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/CCKeyboardDispatcher.hpp>
 #include <Geode/ui/Popup.hpp>
+#include <Geode/ui/TextInput.hpp>
+#include <charconv>
 #include <fstream>
 #include <unordered_map>
 
@@ -20,6 +22,8 @@ namespace {
     size_t nextInput = 0;
     int frame = 0;
     float leftover = 0.f;
+    int tries = 0;     // your own attempts before the bot plays
+    int triesLeft = 0;
     int levelID = 0;
     bool injecting = false;
     std::unordered_map<CheckpointObject*, int> checkpoints;
@@ -71,8 +75,10 @@ namespace {
 
     void arm(Mode mode) {
         armed = mode;
+        active = Mode::Off; // nothing happens until the next restart
+        triesLeft = tries;
         notify(mode == Mode::Record ? "Bot: restart the level to record"
-                                    : "Bot: restart the level to play");
+                                    : "Bot: restart the level to start");
     }
 
     void stop() {
@@ -83,6 +89,8 @@ namespace {
 
     class BotMenu : public Popup<> {
     protected:
+        TextInput* m_triesInput = nullptr;
+
         bool setup() override {
             this->setTitle("1.9 Bot");
             auto mode = active != Mode::Off ? active : armed;
@@ -90,11 +98,24 @@ namespace {
                         : mode == Mode::Play ? "Mode: play" : "Mode: off";
             auto label = CCLabelBMFont::create(status, "bigFont.fnt");
             label->setScale(.45f);
-            m_mainLayer->addChildAtPosition(label, Anchor::Center, ccp(0, 40));
+            m_mainLayer->addChildAtPosition(label, Anchor::Center, ccp(0, 62));
 
-            addButton("Record", menu_selector(BotMenu::onRecord), 8);
-            addButton("Play", menu_selector(BotMenu::onPlay), -28);
-            addButton("Stop", menu_selector(BotMenu::onStop), -64);
+            auto hint = CCLabelBMFont::create("Your tries before bot", "bigFont.fnt");
+            hint->setScale(.35f);
+            m_mainLayer->addChildAtPosition(hint, Anchor::Center, ccp(0, 40));
+
+            m_triesInput = TextInput::create(80.f, "0");
+            m_triesInput->setCommonFilter(CommonFilter::Uint);
+            m_triesInput->setMaxCharCount(3);
+            m_triesInput->setString(std::to_string(tries));
+            m_mainLayer->addChildAtPosition(m_triesInput, Anchor::Center, ccp(0, 15));
+
+            addSmallButton("-", menu_selector(BotMenu::onLess), -65);
+            addSmallButton("+", menu_selector(BotMenu::onMore), 65);
+
+            addButton("Record", menu_selector(BotMenu::onRecord), -20);
+            addButton("Play", menu_selector(BotMenu::onPlay), -54);
+            addButton("Stop", menu_selector(BotMenu::onStop), -88);
             return true;
         }
 
@@ -103,14 +124,37 @@ namespace {
             m_buttonMenu->addChildAtPosition(button, Anchor::Center, ccp(0, y));
         }
 
+        void addSmallButton(char const* text, SEL_MenuHandler handler, float x) {
+            auto button = CCMenuItemSpriteExtra::create(ButtonSprite::create(text), this, handler);
+            m_buttonMenu->addChildAtPosition(button, Anchor::Center, ccp(x, 15));
+        }
+
+        int readTries() {
+            std::string text = m_triesInput->getString();
+            int value = 0; // an empty box means the bot plays right away
+            std::from_chars(text.data(), text.data() + text.size(), value);
+            return value;
+        }
+
+        void changeTries(int amount) {
+            tries = std::clamp(readTries() + amount, 0, 999);
+            m_triesInput->setString(std::to_string(tries));
+        }
+
+        void onLess(CCObject*) { changeTries(-1); }
+        void onMore(CCObject*) { changeTries(1); }
         void onRecord(CCObject*) { arm(Mode::Record); this->onClose(nullptr); }
-        void onPlay(CCObject*) { arm(Mode::Play); this->onClose(nullptr); }
+        void onPlay(CCObject*) {
+            tries = readTries();
+            arm(Mode::Play);
+            this->onClose(nullptr);
+        }
         void onStop(CCObject*) { stop(); this->onClose(nullptr); }
 
     public:
         static BotMenu* create() {
             auto menu = new BotMenu();
-            if (menu->initAnchored(220.f, 200.f)) {
+            if (menu->initAnchored(220.f, 250.f)) {
                 menu->autorelease();
                 return menu;
             }
@@ -135,9 +179,12 @@ namespace {
 
 class $modify(BotPlayLayer, PlayLayer) {
     void resetLevel() {
+        bool const yourTurn = armed == Mode::Play && triesLeft > 0;
+        bool const botTurn = armed == Mode::Play && !yourTurn;
+
         injecting = true; // let the game release buttons during the reset
         PlayLayer::resetLevel();
-        if (armed == Mode::Play) {
+        if (botTurn) {
             PlayLayer::releaseButton(1, true);
             PlayLayer::releaseButton(1, false);
         }
@@ -145,6 +192,14 @@ class $modify(BotPlayLayer, PlayLayer) {
         active = armed;
         nextInput = 0;
         leftover = 0.f;
+
+        if (yourTurn) {
+            active = Mode::Off;
+            frame = 0;
+            notify(fmt::format("Bot: your try {}/{}", tries - triesLeft + 1, tries));
+            --triesLeft;
+            return;
+        }
 
         // Practice mode: rewind the recording to the last checkpoint
         if (active == Mode::Record && m_practiceMode && m_checkpoints->count()) {
